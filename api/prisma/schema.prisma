@@ -1,0 +1,503 @@
+// Qaytar — chiqindi topshiruvchi ↔ yig'uvchi marketplace
+// Pul: butun so'm (Int). Vazn: Decimal(10,2) kg. Vaqt: UTC.
+// Geo: lat/lng ustunlari + PostGIS generated geography ustuni (migratsiyada qo'lda qo'shilgan).
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+  runtime      = "nodejs"
+}
+
+// PostGIS kengaytmasi va generated geography ustunlari migratsiyada qo'lda yaratilgan.
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  SUPPLIER
+  COLLECTOR
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum CollectorKind {
+  INDIVIDUAL
+  COMPANY
+}
+
+enum VehicleType {
+  CART
+  CAR
+  VAN
+  TRUCK
+}
+
+enum VerificationStatus {
+  NONE
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum FilePurpose {
+  REQUEST_PHOTO
+  SCALE_PHOTO
+  VERIFICATION
+}
+
+enum RequestKind {
+  SALE
+  FREE
+}
+
+enum RequestStatus {
+  OPEN
+  MATCHED
+  EXPIRED
+  CANCELLED
+}
+
+enum QuantityUnit {
+  KG
+  BAG
+  BOX
+  PIECE
+}
+
+enum OfferStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  WITHDRAWN
+  EXPIRED
+}
+
+enum DealStatus {
+  ACCEPTED
+  EN_ROUTE
+  ARRIVED
+  WEIGHED
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+  DISPUTED
+}
+
+enum DisputeReason {
+  WEIGHT_MISMATCH
+  PRICE_CHANGED
+  NOT_PAID
+  NO_SHOW
+  BEHAVIOR
+  OTHER
+}
+
+enum DisputeStatus {
+  OPEN
+  RESOLVED
+}
+
+enum DisputeResolution {
+  FAVOR_SUPPLIER
+  FAVOR_COLLECTOR
+  DISMISSED
+}
+
+model User {
+  id          String     @id @default(uuid()) @db.Uuid
+  phone       String     @unique
+  name        String?
+  role        Role       @default(SUPPLIER)
+  status      UserStatus @default(ACTIVE)
+  ratingSum   Int        @default(0)
+  ratingCount Int        @default(0)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  refreshTokens    RefreshToken[]
+  collector        CollectorProfile?
+  files            FileObject[]
+  requests         PickupRequest[]
+  supplierDeals    Deal[]            @relation("SupplierDeals")
+  collectorDeals   Deal[]            @relation("CollectorDeals")
+  ratingsGiven     Rating[]          @relation("RatingsGiven")
+  ratingsReceived  Rating[]          @relation("RatingsReceived")
+  messages         Message[]
+  recurringAsSupp  RecurringPickup[] @relation("RecurringSupplier")
+  recurringAsColl  RecurringPickup[] @relation("RecurringCollector")
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+model CollectorProfile {
+  userId             String             @id @db.Uuid
+  kind               CollectorKind
+  displayName        String
+  companyName        String?
+  tin                String?            @unique // STIR — faqat COMPANY
+  vehicle            VehicleType
+  serviceRadiusM     Int                @default(5000)
+  baseLat            Float
+  baseLng            Float
+  baseLocation       Unsupported("geography(Point, 4326)")?
+  isAvailable        Boolean            @default(true)
+  verificationStatus VerificationStatus @default(NONE)
+  verificationNote   String?
+  verifiedAt         DateTime?
+
+  // Ishonch ko'rsatkichlari (tranzaksiya ichida yangilanadi)
+  completedDeals   Int   @default(0)
+  noShowCount      Int   @default(0)
+  cancelCount      Int   @default(0)
+  priceCutCount    Int   @default(0)
+  disputesLost     Int   @default(0)
+  weightRatioSum   Float @default(0) // Σ(haqiqiy kg / taxminiy kg)
+  weightRatioCount Int   @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user          User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  prices        CollectorPrice[]
+  priceHistory  CollectorPriceHistory[]
+  documents     VerificationDocument[]
+  offers        Offer[]
+
+  @@map("collector_profiles")
+}
+
+model VerificationDocument {
+  id          String           @id @default(uuid()) @db.Uuid
+  collectorId String           @db.Uuid
+  fileKey     String
+  kind        String // PASSPORT | SELFIE | TIN_CERTIFICATE | LICENSE
+  createdAt   DateTime         @default(now())
+  collector   CollectorProfile @relation(fields: [collectorId], references: [userId], onDelete: Cascade)
+  file        FileObject       @relation(fields: [fileKey], references: [key])
+
+  @@index([collectorId])
+  @@map("verification_documents")
+}
+
+model FileObject {
+  key       String      @id
+  ownerId   String      @db.Uuid
+  purpose   FilePurpose
+  mime      String
+  size      Int
+  createdAt DateTime    @default(now())
+  owner     User        @relation(fields: [ownerId], references: [id])
+
+  verificationDocs VerificationDocument[]
+  requestPhotos    RequestPhoto[]
+
+  @@index([ownerId])
+  @@map("files")
+}
+
+model Material {
+  id           String  @id // CARDBOARD, PET, ...
+  nameUz       String
+  nameRu       String
+  sortOrder    Int     @default(0)
+  typicallyFree Boolean @default(false)
+  active       Boolean @default(true)
+
+  collectorPrices CollectorPrice[]
+  seedPrice       SeedPrice?
+  requestItems    PickupRequestItem[]
+  offerItems      OfferItem[]
+  dealItems       DealItem[]
+  priceHistory    CollectorPriceHistory[]
+
+  @@map("materials")
+}
+
+model CollectorPrice {
+  collectorId String           @db.Uuid
+  materialId  String
+  pricePerKg  Int
+  updatedAt   DateTime         @updatedAt
+  collector   CollectorProfile @relation(fields: [collectorId], references: [userId], onDelete: Cascade)
+  material    Material         @relation(fields: [materialId], references: [id])
+
+  @@id([collectorId, materialId])
+  @@index([materialId])
+  @@map("collector_prices")
+}
+
+model CollectorPriceHistory {
+  id          String           @id @default(uuid()) @db.Uuid
+  collectorId String           @db.Uuid
+  materialId  String
+  pricePerKg  Int? // null = material ro'yxatdan olib tashlangan
+  createdAt   DateTime         @default(now())
+  collector   CollectorProfile @relation(fields: [collectorId], references: [userId], onDelete: Cascade)
+  material    Material         @relation(fields: [materialId], references: [id])
+
+  @@index([collectorId, createdAt])
+  @@map("collector_price_history")
+}
+
+/// Sovuq start: qo'lda yig'ilgan bozor narxi. Hisoblangan mediana yetarli bo'lmaganda ishlatiladi.
+model SeedPrice {
+  materialId  String   @id
+  minPerKg    Int
+  medianPerKg Int
+  maxPerKg    Int
+  source      String
+  updatedAt   DateTime @updatedAt
+  updatedById String?  @db.Uuid
+  material    Material @relation(fields: [materialId], references: [id])
+
+  @@map("seed_prices")
+}
+
+model PickupRequest {
+  id          String        @id @default(uuid()) @db.Uuid
+  supplierId  String        @db.Uuid
+  kind        RequestKind   @default(SALE)
+  status      RequestStatus @default(OPEN)
+  lat         Float
+  lng         Float
+  location    Unsupported("geography(Point, 4326)")?
+  addressText String
+  note        String?
+  windowStart DateTime
+  windowEnd   DateTime
+  expiresAt   DateTime
+  recurringId String?       @db.Uuid
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  supplier  User                @relation(fields: [supplierId], references: [id])
+  recurring RecurringPickup?    @relation(fields: [recurringId], references: [id])
+  items     PickupRequestItem[]
+  photos    RequestPhoto[]
+  offers    Offer[]
+  deals     Deal[]
+
+  @@unique([recurringId, windowStart])
+  @@index([status, expiresAt])
+  @@index([supplierId, createdAt])
+  @@map("pickup_requests")
+}
+
+model PickupRequestItem {
+  id          String        @id @default(uuid()) @db.Uuid
+  requestId   String        @db.Uuid
+  materialId  String
+  estQuantity Decimal       @db.Decimal(10, 2)
+  estUnit     QuantityUnit
+  estKg       Decimal       @db.Decimal(10, 2)
+  request     PickupRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  material    Material      @relation(fields: [materialId], references: [id])
+
+  @@unique([requestId, materialId])
+  @@map("pickup_request_items")
+}
+
+model RequestPhoto {
+  id        String        @id @default(uuid()) @db.Uuid
+  requestId String        @db.Uuid
+  fileKey   String
+  request   PickupRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  file      FileObject    @relation(fields: [fileKey], references: [key])
+
+  @@map("request_photos")
+}
+
+model Offer {
+  id          String           @id @default(uuid()) @db.Uuid
+  requestId   String           @db.Uuid
+  collectorId String           @db.Uuid
+  status      OfferStatus      @default(PENDING)
+  etaAt       DateTime
+  message     String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  request     PickupRequest    @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  collector   CollectorProfile @relation(fields: [collectorId], references: [userId])
+  items       OfferItem[]
+  deal        Deal?
+
+  @@unique([requestId, collectorId])
+  @@index([collectorId, status])
+  @@map("offers")
+}
+
+model OfferItem {
+  id         String   @id @default(uuid()) @db.Uuid
+  offerId    String   @db.Uuid
+  materialId String
+  pricePerKg Int
+  offer      Offer    @relation(fields: [offerId], references: [id], onDelete: Cascade)
+  material   Material @relation(fields: [materialId], references: [id])
+
+  @@unique([offerId, materialId])
+  @@map("offer_items")
+}
+
+model Deal {
+  id                    String      @id @default(uuid()) @db.Uuid
+  requestId             String      @db.Uuid // bitta faol bitim — partial unique index (migratsiyada)
+  offerId               String?     @unique @db.Uuid // doimiy jadvaldan yaratilganda null
+  supplierId            String      @db.Uuid
+  collectorId           String      @db.Uuid
+  kind                  RequestKind
+  status                DealStatus  @default(ACCEPTED)
+  version               Int         @default(0) // optimistic concurrency
+  totalAmount           Int? // so'm — kelajakdagi komissiya uchun asos (GMV)
+  scalePhotoKey         String?
+  priceChangePending    Boolean     @default(false)
+  supplierConfirmDue    DateTime?
+  cancelReason          String?
+  cancelledById         String?     @db.Uuid
+  enRouteAt             DateTime?
+  arrivedAt             DateTime?
+  weighedAt             DateTime?
+  completedAt           DateTime?
+  closedAt              DateTime? // CANCELLED/NO_SHOW
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+
+  request   PickupRequest @relation(fields: [requestId], references: [id])
+  offer     Offer?        @relation(fields: [offerId], references: [id])
+  supplier  User          @relation("SupplierDeals", fields: [supplierId], references: [id])
+  collector User          @relation("CollectorDeals", fields: [collectorId], references: [id])
+  items     DealItem[]
+  events    DealEvent[]
+  ratings   Rating[]
+  dispute   Dispute?
+  messages  Message[]
+
+  @@index([requestId])
+  @@index([supplierId, status])
+  @@index([collectorId, status])
+  @@index([status, supplierConfirmDue])
+  @@map("deals")
+}
+
+model DealItem {
+  id               String   @id @default(uuid()) @db.Uuid
+  dealId           String   @db.Uuid
+  materialId       String
+  estKg            Decimal  @db.Decimal(10, 2)
+  lockedPricePerKg Int
+  finalPricePerKg  Int?
+  weightKg         Decimal? @db.Decimal(10, 2)
+  amount           Int?
+  deal             Deal     @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  material         Material @relation(fields: [materialId], references: [id])
+
+  @@unique([dealId, materialId])
+  @@map("deal_items")
+}
+
+/// O'zgarmas audit jurnali: har bir holat o'tishi va muhim harakat.
+model DealEvent {
+  id         String      @id @default(uuid()) @db.Uuid
+  dealId     String      @db.Uuid
+  actorId    String?     @db.Uuid // null = tizim
+  type       String
+  fromStatus DealStatus?
+  toStatus   DealStatus?
+  payload    Json?
+  createdAt  DateTime    @default(now())
+  deal       Deal        @relation(fields: [dealId], references: [id], onDelete: Cascade)
+
+  @@index([dealId, createdAt])
+  @@map("deal_events")
+}
+
+model Rating {
+  id        String   @id @default(uuid()) @db.Uuid
+  dealId    String   @db.Uuid
+  raterId   String   @db.Uuid
+  rateeId   String   @db.Uuid
+  stars     Int
+  tags      String[]
+  comment   String?
+  createdAt DateTime @default(now())
+  deal      Deal     @relation(fields: [dealId], references: [id])
+  rater     User     @relation("RatingsGiven", fields: [raterId], references: [id])
+  ratee     User     @relation("RatingsReceived", fields: [rateeId], references: [id])
+
+  @@unique([dealId, raterId])
+  @@index([rateeId, createdAt])
+  @@map("ratings")
+}
+
+model Dispute {
+  id             String             @id @default(uuid()) @db.Uuid
+  dealId         String             @unique @db.Uuid
+  openedById     String?            @db.Uuid // null = tizim (avto)
+  reason         DisputeReason
+  description    String
+  status         DisputeStatus      @default(OPEN)
+  previousStatus DealStatus
+  resolution     DisputeResolution?
+  resolutionNote String?
+  resolvedById   String?            @db.Uuid
+  resolvedAt     DateTime?
+  createdAt      DateTime           @default(now())
+  deal           Deal               @relation(fields: [dealId], references: [id])
+
+  @@index([status, createdAt])
+  @@map("disputes")
+}
+
+model Message {
+  id        String   @id @default(uuid()) @db.Uuid
+  dealId    String   @db.Uuid
+  senderId  String   @db.Uuid
+  body      String
+  createdAt DateTime @default(now())
+  deal      Deal     @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  sender    User     @relation(fields: [senderId], references: [id])
+
+  @@index([dealId, createdAt])
+  @@map("messages")
+}
+
+/// Do'konlar uchun haftalik olib ketish: bitta yig'uvchiga biriktirilgan.
+model RecurringPickup {
+  id               String    @id @default(uuid()) @db.Uuid
+  supplierId       String    @db.Uuid
+  collectorId      String    @db.Uuid
+  weekday          Int // 1=Dushanba ... 7=Yakshanba (Asia/Tashkent)
+  windowStartMin   Int // kun boshidan daqiqa, mahalliy vaqt
+  windowEndMin     Int
+  lat              Float
+  lng              Float
+  addressText      String
+  items            Json // [{ materialId, estQuantity, estUnit }]
+  active           Boolean   @default(true)
+  lastGeneratedFor DateTime? @db.Date
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  supplier         User      @relation("RecurringSupplier", fields: [supplierId], references: [id])
+  collector        User      @relation("RecurringCollector", fields: [collectorId], references: [id])
+  requests         PickupRequest[]
+
+  @@index([active, weekday])
+  @@map("recurring_pickups")
+}
