@@ -3,10 +3,18 @@
 Do'kon, kafe, ombor va uylardagi qayta ishlanadigan chiqindini (karton, plastik, metall, shisha) tasdiqlangan yig'uvchilar bilan ulaydi. Birinchi bozor: Toshkentning 1–2 tumani. Yig'uvchi topshiruvchiga naqd to'laydi. Komissiya MVP'da yo'q, lekin har bitim summasi ikki tomon tasdig'i bilan qayd etiladi.
 
 **Stack:** NestJS 11 · Prisma 7 (`@prisma/adapter-pg`, Rust engine'siz) · PostgreSQL 16 + PostGIS · Redis · Socket.IO · Docker
+**Mobil:** React 18 + TypeScript + Vite → Capacitor 7 (Android APK) · Leaflet/OSM xarita
 
 ```
 qaytar/
+├── .github/workflows/
+│   ├── android-apk.yml    APK yig'ish → artifact + apk-builds branch
+│   └── api-ci.yml         PostGIS+Redis bilan migratsiya, unit, e2e
 ├── docker-compose.yml
+├── mobile/                Android ilova (Capacitor)
+│   ├── src/api/           contract.ts (interfeys), http.ts (backend), demo.ts (serversiz simulyatsiya)
+│   ├── src/screens/       supplier/, collector/, shared/ (bitim, chat, sozlamalar)
+│   └── android/           Capacitor Android loyihasi (ruxsatlar, ikonka, splash)
 └── api/
     ├── prisma/            schema.prisma, migrations/, seed.ts
     ├── src/
@@ -55,6 +63,26 @@ npm run test:e2e
 
 Dev rejimida `OTP_DEV_ECHO=true` bo'lsa, `/v1/auth/otp/request` javobida `devCode` qaytadi. `ADMIN_PHONES` dagi raqam kirganda unga ADMIN roli beriladi.
 
+## Mobil ilova (APK)
+
+Bitta APK ikki rejimda ishlaydi, rejim kirish ekranida tanlanadi:
+
+- **Demo (serversiz).** Hamma narsa telefon ichida bo'ladi, kod `111111`. Qarama-qarshi tomonni ilova o'zi simulyatsiya qiladi: so'rov joylagach 4, 9 va 14 soniyada uchta taklif keladi (bittasi "o'rtachadan past"), qabul qilingach yig'uvchi yo'lga chiqadi, yetib keladi va tortadi. Yig'uvchi rolida esa taklifingiz qabul qilinadi va tortishdan keyin topshiruvchi tasdiqlaydi. "Sardor" degan demo yig'uvchi narxni ataylab tushiradi, shu orqali narx qulfi oqimini sinab ko'rish mumkin. Rolni Sozlamalar'dan almashtirasiz.
+- **Server.** Haqiqiy backend'ga ulanadi, masalan `http://192.168.0.10:3000`. Telefon va kompyuter bitta Wi-Fi tarmog'ida bo'lishi kerak. Dev rejimda OTP kodi ekranda ko'rsatiladi.
+
+APK yig'ish: `main` ga push qilinganda `Android APK` workflow ishga tushadi. Tayyor fayl `apk-builds` branch'ida `qaytar.apk` nomi bilan turadi.
+
+Lokal ishlab chiqish (Android SDK kerak emas):
+
+```bash
+cd mobile
+npm ci
+npm run dev        # brauzerda telefon o'lchamida sinash
+npm run build      # typecheck + bundle
+```
+
+Ikonka va splash `python3 scripts/gen-icons.py` buyrug'i bilan qayta yaratiladi.
+
 ## Spetsifikatsiya qarorlari
 
 ### 1. Ikki tomon oqimi
@@ -91,7 +119,7 @@ ACCEPTED ─en-route→ EN_ROUTE ─arrive(GPS ≤300m)→ ARRIVED ─weigh→ W
 - Komissiya va onlayn to'lov (faqat o'lchov bor)
 - Yakuniy xaridor bozori, ya'ni yig'uvchi → zavod (B yo'nalish)
 - Material navlari (toza/iflos), hajmga qarab pog'onali narx
-- Push-bildirishnomalar (hozircha Socket.IO; FCM keyin qo'shiladi)
+- Push-bildirishnomalar (hozircha Socket.IO va mobil ilovada 4–5 soniyalik so'rov; FCM keyin qo'shiladi)
 - Yig'uvchini xaritada jonli kuzatish (faqat "yetib keldim" GPS tekshiruvi bor)
 - S3 saqlash (hozircha lokal disk va Docker volume; `FileStorage` abstraksiyasi tayyor)
 - Ko'p shahar va tumanlar (xizmat chegarasi `common/geo.ts` da Toshkent bo'yicha belgilangan)

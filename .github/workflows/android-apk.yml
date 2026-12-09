@@ -1,0 +1,76 @@
+name: Android APK
+
+# Mobil ilovani GitHub runner'ida rasmiy Android SDK bilan yig'adi.
+# Bitta APK ikkala rejimni ham qo'llaydi: kirish ekranida "Demo (serversiz)" yoki "Server" (manzil kiritiladi).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["mobile/**", ".github/workflows/android-apk.yml"]
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # APK'ni apk-builds branch'iga joylash uchun
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - run: npm ci
+
+      - name: Typecheck + web build
+        run: npm run build
+
+      - run: npx cap sync android
+
+      - name: Build APK
+        working-directory: mobile/android
+        run: chmod +x gradlew && ./gradlew --no-daemon assembleDebug
+
+      - name: Rename
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/qaytar.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qaytar-apk
+          path: ${{ runner.temp }}/qaytar.apk
+          if-no-files-found: error
+
+      # Oxirgi APK alohida branch'da ham turadi — oddiy havola bilan telefonga yuklab olish mumkin
+      # (artifact'lar uchun GitHub'ga kirish kerak). Branch har safar bitta fayl bilan yangilanadi.
+      - name: Publish APK to apk-builds branch
+        if: github.ref == 'refs/heads/main'
+        working-directory: .
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          out="$RUNNER_TEMP/apk-builds"
+          mkdir -p "$out" && cd "$out" && git init -q -b apk-builds
+          cp "$RUNNER_TEMP/qaytar.apk" "$out/qaytar.apk"
+          printf '# Qaytar APK\n\nOxirgi build: `%s` (%s)\n' "${GITHUB_SHA::7}" "$(date -u +%F' '%H:%M) UTC" > README.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -qm "qaytar.apk from ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:apk-builds
